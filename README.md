@@ -11,7 +11,7 @@ It controls the lock **locally over BLE** through Home Assistant's Bluetooth (a 
 | Model | BLE discovery | Verified features | Notes / limitations |
 |---|---|---|---|
 | **Aqara U200** | Service `FCB9` | Lock/unlock, state, battery, real-time events, settings, access log, visitor PIN add/delete, language voice-OTA | Full two-panel support including keypad presence handling |
-| **Aqara U50** (`aqara.lock.aus001`) | Manufacturer ID `0x4D4C` (`80 1e 5d`) / local name `DA1L` | Discovery, lock/unlock (cloud & offline LTMK), bolt state (`0x07`/`0x15`/`0x1d`), battery (`4f014f`), real-time push normalization, `US` cloud endpoint (`aiot-rpc-usa.aqara.com`) | Uses GATT `FFA0`/`FFB1`/`FFB2` via `U50GattClient` (no `FF92`). U200 front-panel credential services, voice-OTA, and extra configuration entities are not yet verified end-to-end on U50 |
+| **Aqara U50** (`aqara.lock.aus001`) | Manufacturer ID `0x4D4C` (`80 1e 5d`) / local name `DA1L` (plus Bluetooth-cache lookup on manual add) | Discovery, lock/unlock (cloud & offline LTMK), bolt state (`0x07`/`0x15`/`0x1d`), battery (`4f014f`), auto-lock & security re-lock toggles (`0xc5`), auto-lock/lockout timers (`0xae`/`0xd6`/`0xb0`), alert volume (`0x1a`), real-time push normalization, `US` endpoint (`aiot-rpc-usa.aqara.com`) | Uses GATT `FFA0`/`FFB1`/`FFB2` via `U50GattClient` (no `FF92`). U200-only hardware & unverified entities (`door_type`, `turn_assist`, `pull_spring`, voice `language`, `system_volume`, `alarm_volume`, `alert_delay`, `credentials`, legacy `enable_*` buttons) are omitted on U50 entries |
 
 ---
 
@@ -168,4 +168,4 @@ custom_components/aqara_u200  (coordinator + client adapter + U50 GATT adapter)
 
 ## Status
 
-Runtime uses HA Bluetooth routing with a fresh `bleak-retry-connector` connection per action via `U200Client.from_gatt()` (wrapped by `U50GattClient` when connected to an Aqara U50); lock state is not optimistic. Requires **`aqara-ble`** on PyPI (see `manifest.json` for the pinned version). Offline LTMK mode, real-time push normalization, U50 discovery/lock/unlock/bolt-state/battery, `US`/`MX` cloud auth, and U200 credentials/presence handling are available; a physical Bluetooth Proxy in range of the lock is recommended for reliable operation.
+Runtime uses HA Bluetooth routing with a fresh `bleak-retry-connector` connection per action via `U200Client.from_gatt()` (wrapped by `U50GattClient` when connected to an Aqara U50); lock state is not optimistic. Requires **`aqara-ble`** on PyPI (see `manifest.json` for the pinned version). Offline LTMK mode, real-time push normalization, U50 discovery/lock/unlock/bolt-state/battery/auto-lock/timers/alert-volume, `US`/`MX` cloud auth, and U200 credentials/presence handling are available; a physical Bluetooth Proxy in range of the lock is recommended for reliable operation.
