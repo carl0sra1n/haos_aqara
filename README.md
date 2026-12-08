@@ -1,14 +1,23 @@
-# haos_aqara — Aqara U200 (Bluetooth) for Home Assistant
+# haos_aqara — Aqara U200 / U50 (Bluetooth) for Home Assistant
 
-Home Assistant custom integration for the **Aqara U200** smart lock over **Bluetooth Low Energy**, backed by the [`aqara-ble`](https://pypi.org/project/aqara-ble/) protocol library (a clean-room, reverse-engineered reimplementation of the app's BLE stack).
+Home Assistant custom integration for **Aqara U200** and **Aqara U50** (`aqara.lock.aus001`) smart locks over **Bluetooth Low Energy**, backed by the [`aqara-ble`](https://pypi.org/project/aqara-ble/) protocol library (a clean-room, reverse-engineered reimplementation of the app's BLE stack).
 
-It controls the lock **locally over BLE** through Home Assistant's Bluetooth (a native adapter or an ESPHome/Shelly **Bluetooth Proxy**) — the frontend never talks BLE directly.
+It controls the lock **locally over BLE** through Home Assistant's Bluetooth (a native adapter or an ESPHome/Shelly **Bluetooth Proxy**) — **no Aqara hub is required**, Apple Home / Apple Home Key continues to work untouched, and the frontend never talks BLE directly.
+
+---
+
+## Supported models
+
+| Model | BLE discovery | Verified features | Notes / limitations |
+|---|---|---|---|
+| **Aqara U200** | Service `FCB9` | Lock/unlock, state, battery, real-time events, settings, access log, visitor PIN add/delete, language voice-OTA | Full two-panel support including keypad presence handling |
+| **Aqara U50** (`aqara.lock.aus001`) | Manufacturer ID `0x4D4C` (`80 1e 5d`) / local name `DA1L` | Discovery, lock/unlock (cloud & offline LTMK), bolt state (`0x07`/`0x15`/`0x1d`), battery (`4f014f`), real-time push normalization, `US` cloud endpoint (`aiot-rpc-usa.aqara.com`) | Uses GATT `FFA0`/`FFB1`/`FFB2` via `U50GattClient` (no `FF92`). U200 front-panel credential services, voice-OTA, and extra configuration entities are not yet verified end-to-end on U50 |
 
 ---
 
 ## Cloud vs. Local — read this first
 
-The U200 is a **Bluetooth** lock (no Wi-Fi). All control happens over BLE. The only question is where the **session keys** come from, and that is what "offline mode" changes.
+The U200 and U50 are **Bluetooth** locks (no Wi-Fi). All control happens over BLE. The only question is where the **session keys** come from, and that is what "offline mode" changes.
 
 | | What it uses the Aqara cloud for | When |
 |---|---|---|
@@ -53,9 +62,9 @@ Legend: ✅ yes · ❌ no · ⚠️ conditional.
 
 ---
 
-## Presence — when the lock needs the keypad awake
+## Presence — when the U200 keypad needs to be awake
 
-The U200 is two panels: the **always-on back panel** (motor, state, battery,
+The U200 has two panels: the **always-on back panel** (motor, state, battery,
 access log) and a **front keypad panel** that runs on its own AAA batteries and
 **sleeps**. A handful of operations are served by that sleeping panel and only
 work while it is **awake** (woken by a physical touch, or a fingerbot pressing it,
@@ -103,7 +112,7 @@ switch** in the integration options or attach the bundled blueprint to it.
 | **Cloud-cutter** | Aqara **account + password** | **Once**, at setup | Fetches the **LTMK** once, stores it, and turns **offline on**. After setup, control is 100% local (cloud only for the voice-OTA language change). *Recommended for local-first users who still have their account.* |
 | **Local** (no cloud) | Lock **address + device id + LTMK** (hex) | **Never** | You paste an LTMK obtained out-of-band (a prior cloud read is the practical source — the non-destructive bind derivation does **not** yield the current pairing's key). Fully cloud-free setup. Offline **on**. |
 
-> Only **account + password** are ever collected in the cloud/cloud-cutter modes — the app id/keys and per-install ids are handled by the library. The LTMK, once obtained, is kept **in memory only** and never written to disk.
+> Only **account + password** are ever collected in the cloud/cloud-cutter modes — the app id/keys and per-install ids are handled by the library. Both `EU` / `US` / `CN` regions and an optional **Aqara account country** (e.g. `MX` under `US`, routed to `aiot-rpc-usa.aqara.com`) are supported, and lock auto-detection resolves both `lumi.*` and `matt.*` device IDs. The LTMK, once obtained, is kept **in memory only** and never written to disk.
 
 ### Options (per lock)
 - **Offline mode** — set by the mode you chose at setup (on for cloud-cutter/local, off for cloud); can be toggled here. When on, control derives its session from the LTMK with no per-operation cloud call. If the one-time LTMK fetch fails, the integration **falls back to the cloud path** — enabling offline can never break control.
@@ -149,14 +158,14 @@ Lovelace card
      ▼
 Home Assistant entities / actions
      ▼
-custom_components/aqara_u200  (coordinator + client adapter)
-     ├─▶ Home Assistant Bluetooth API / Bluetooth Proxy   ── BLE ──▶ lock
+custom_components/aqara_u200  (coordinator + client adapter + U50 GATT adapter)
+     ├─▶ Home Assistant Bluetooth API / Bluetooth Proxy   ── BLE ──▶ lock (U200 FCB9 / U50 FFA0)
      └─▶ aqara-ble
-            ├─ BLE auth handshake + AES-CCM control channel
+            ├─ BLE auth handshake + AES-CCM control channel (U50 UUID & frame mapping in u50.py)
             ├─ offline session (LTMK → local HKDF)  ── or ──  cloud session (KDF/verify)
-            └─ cloud: account login · device resolve · LTMK fetch · voice-pack OTA
+            └─ cloud: account login · device resolve (lumi.*/matt.*) · LTMK fetch · voice-pack OTA
 ```
 
 ## Status
 
-Runtime uses HA Bluetooth routing with a fresh `bleak-retry-connector` connection per action via `U200Client.from_gatt()`; lock state is not optimistic. Requires **`aqara-ble`** on PyPI (see `manifest.json` for the pinned version). Offline mode, the credentials sensor, credential add/delete services, and presence handling (wake-or-ask before front-panel operations) are available; a physical Bluetooth Proxy in range of the lock is recommended for reliable operation.
+Runtime uses HA Bluetooth routing with a fresh `bleak-retry-connector` connection per action via `U200Client.from_gatt()` (wrapped by `U50GattClient` when connected to an Aqara U50); lock state is not optimistic. Requires **`aqara-ble`** on PyPI (see `manifest.json` for the pinned version). Offline LTMK mode, real-time push normalization, U50 discovery/lock/unlock/bolt-state/battery, `US`/`MX` cloud auth, and U200 credentials/presence handling are available; a physical Bluetooth Proxy in range of the lock is recommended for reliable operation.
