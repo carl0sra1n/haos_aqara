@@ -14,7 +14,7 @@ from aqara_ble.gatt_uuids import (
 )
 from aqara_ble.kdf import REGION_BASE_URLS
 from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
-from homeassistant.config_entries import SOURCE_BLUETOOTH
+from homeassistant.config_entries import SOURCE_BLUETOOTH, SOURCE_USER
 from homeassistant.const import CONF_ADDRESS, CONF_PASSWORD
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -223,6 +223,7 @@ async def test_u50_adapter_unlock_decodes_real_state_instead_of_false_locked() -
         observed = await adapter.async_unlock()
 
     assert observed is False
+    assert adapter.is_u50 is True
     connection.disconnect.assert_awaited_once()
 
 
@@ -424,3 +425,53 @@ async def test_bluetooth_discovery_u50_sets_model_and_device_info(hass) -> None:
     entry.runtime_data = SimpleNamespace(address=U50_ADDR, coordinator=coordinator)
     entity = AqaraU200Lock(entry, coordinator)
     assert entity.device_info["model"] == MODEL_U50
+
+
+async def test_manual_cloud_setup_detects_u50_from_bluetooth_cache(hass) -> None:
+    """Manual setup checks HA Bluetooth cache so U50 entries still get model U50."""
+    cached = BluetoothServiceInfoBleak(
+        name=U50_BLE_NAME,
+        address=U50_ADDR,
+        rssi=-55,
+        manufacturer_data={LUMI_MANUFACTURER_ID: bytes.fromhex("801e5d040041")},
+        service_data={},
+        service_uuids=[],
+        source="universalhub",
+        device=None,
+        advertisement=None,
+        connectable=True,
+        time=0.0,
+        tx_power=None,
+    )
+    flow = AqaraU200ConfigFlow()
+    flow.hass = hass
+    flow.context = {"source": SOURCE_USER}
+
+    with (
+        patch(
+            "custom_components.aqara_u200.config_flow.bluetooth.async_last_service_info",
+            return_value=cached,
+        ),
+        patch("custom_components.aqara_u200.config_flow.async_validate_cloud_auth", new=AsyncMock()),
+        patch(
+            "custom_components.aqara_u200.config_flow.async_resolve_device_id",
+            new=AsyncMock(return_value="matt.u50"),
+        ),
+        patch(
+            "custom_components.aqara_u200.config_flow.async_fetch_ltmk",
+            new=AsyncMock(return_value=bytes(32)),
+        ),
+    ):
+        created = await flow.async_step_cloud_cutter(
+            {
+                CONF_ADDRESS: U50_ADDR.lower(),
+                CONF_REGION: "US",
+                CONF_DISTRICT: "MX",
+                CONF_ACCOUNT: "user@example.com",
+                CONF_PASSWORD: "password",
+            }
+        )
+
+    assert created["type"] is FlowResultType.CREATE_ENTRY
+    assert created["title"] == f"Aqara U50 {U50_ADDR.lower()}"
+    assert created["data"][CONF_MODEL] == MODEL_U50

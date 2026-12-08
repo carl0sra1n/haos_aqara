@@ -18,6 +18,7 @@ from typing import Any, override
 from urllib.error import HTTPError
 
 import voluptuous as vol
+from homeassistant.components import bluetooth
 from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
 from homeassistant.config_entries import (
     ConfigEntry,
@@ -150,6 +151,15 @@ async def _async_resolve_device_id(
         return None, "no_device"
 
 
+def _is_u50_discovery(discovery_info: object | None) -> bool:
+    """Return True if BLE advertisement metadata identifies an Aqara U50."""
+    if discovery_info is None:
+        return False
+    name = getattr(discovery_info, "name", None)
+    mfg_data = getattr(discovery_info, "manufacturer_data", None) or {}
+    return name == U50_BLE_NAME or LUMI_MANUFACTURER_ID in mfg_data
+
+
 class AqaraU200ConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle Aqara U200 configuration."""
 
@@ -180,12 +190,7 @@ class AqaraU200ConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
         self._discovered_address = discovery_info.address
-        mfg_data = getattr(discovery_info, "manufacturer_data", None) or {}
-        is_u50 = (
-            discovery_info.name == U50_BLE_NAME
-            or LUMI_MANUFACTURER_ID in mfg_data
-        )
-        if is_u50:
+        if _is_u50_discovery(discovery_info):
             self._discovered_model = MODEL_U50
             if not discovery_info.name or discovery_info.name == U50_BLE_NAME:
                 self._discovered_name = "Aqara U50"
@@ -268,7 +273,12 @@ class AqaraU200ConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
             data[CONF_DEVICE_ID] = device_id
             data[CONF_SETUP_MODE] = mode
-            if self._discovered_model == MODEL_U50:
+            model = (
+                self._discovered_model
+                if not manual
+                else self._resolve_manual_model(address)
+            )
+            if model == MODEL_U50:
                 data[CONF_MODEL] = MODEL_U50
             options: dict[str, Any] = {
                 CONF_REALTIME_STATE: user_input.get(
@@ -278,7 +288,7 @@ class AqaraU200ConfigFlow(ConfigFlow, domain=DOMAIN):
             if ltmk_hex is not None:
                 data[CONF_LTMK] = ltmk_hex
                 options[CONF_OFFLINE_MODE] = True
-            title = self._discovered_name if not manual else f"Aqara U200 {address}"
+            title = self._discovered_name if not manual else f"Aqara {model} {address}"
             return self.async_create_entry(title=title, data=data, options=options)
 
         return self.async_show_form(
@@ -311,10 +321,17 @@ class AqaraU200ConfigFlow(ConfigFlow, domain=DOMAIN):
                     CONF_LTMK: ltmk_hex,
                     CONF_SETUP_MODE: SETUP_MODE_LOCAL,
                 }
-                if self._discovered_model == MODEL_U50:
+                model = (
+                    self._discovered_model
+                    if not manual
+                    else self._resolve_manual_model(address)
+                )
+                if model == MODEL_U50:
                     entry_data[CONF_MODEL] = MODEL_U50
                 title = (
-                    self._discovered_name if not manual else f"Aqara U200 {address}"
+                    self._discovered_name
+                    if not manual
+                    else f"Aqara {model} {address}"
                 )
                 return self.async_create_entry(
                     title=title,
@@ -370,6 +387,16 @@ class AqaraU200ConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=self.add_suggested_values_to_schema(schema, suggested),
             errors=errors,
         )
+
+    def _resolve_manual_model(self, address: str) -> str:
+        """Detect U50 from HA Bluetooth cache when configured manually."""
+        try:
+            info = bluetooth.async_last_service_info(
+                self.hass, address.upper(), connectable=True
+            )
+        except Exception:  # noqa: BLE001 - bluetooth component may be uninitialized in tests
+            return MODEL_U200
+        return MODEL_U50 if _is_u50_discovery(info) else MODEL_U200
 
     # ── schemas ──────────────────────────────────────────────────────────────
     def _cloud_schema(self, manual: bool) -> vol.Schema:

@@ -448,6 +448,8 @@ class AqaraU200BleClientAdapter:
         device_id: str,
         region: str,
         ltmk: bytes | None = None,
+        *,
+        is_u50: bool = False,
     ) -> None:
         """Initialize an adapter for one config entry.
 
@@ -466,7 +468,7 @@ class AqaraU200BleClientAdapter:
         self._device_id = device_id
         self._region = region
         self._ltmk: bytes | None = ltmk
-        self._detected_u50 = False
+        self._detected_u50 = is_u50
         configure_aqara_cloud_urls()
 
     def _create_protocol_client(
@@ -493,6 +495,11 @@ class AqaraU200BleClientAdapter:
     def control_enabled(self) -> bool:
         """Confirmed lock and unlock operations are enabled."""
         return True
+
+    @property
+    def is_u50(self) -> bool:
+        """Return whether the connected or configured lock is an Aqara U50."""
+        return self._detected_u50
 
     @property
     def offline_enabled(self) -> bool:

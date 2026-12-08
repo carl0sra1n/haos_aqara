@@ -24,6 +24,8 @@ from .const import (
     DEFAULT_REALTIME_STATE,
     DEFAULT_REGION,
     DOMAIN,
+    MODEL_U50,
+    entry_model,
 )
 from .coordinator import AqaraU200Coordinator
 from .frontend import async_register_frontend
@@ -90,7 +92,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: AqaraU200ConfigEntry) ->
     device_id = entry.data[CONF_DEVICE_ID]
     region = entry.data.get(CONF_REGION, DEFAULT_REGION)
     client: AqaraU200Client = AqaraU200BleClientAdapter(
-        hass, bluetooth_manager, auth, device_id, region, ltmk=ltmk
+        hass,
+        bluetooth_manager,
+        auth,
+        device_id,
+        region,
+        ltmk=ltmk,
+        is_u50=entry_model(entry) == MODEL_U50,
     )
     coordinator = AqaraU200Coordinator(hass, entry, bluetooth_manager, client)
 
