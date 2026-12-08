@@ -123,6 +123,20 @@ DEFAULT_REGION = "EU"
 SUPPORTED_REGIONS = ("EU", "US", "CN")
 US_APP_SERVER = "https://aiot-rpc-usa.aqara.com/app/v1.0/lumi"
 
+CONF_MODEL = "model"
+MODEL_U200 = "U200"
+MODEL_U50 = "U50"
+
+
+def entry_model(entry: object) -> str:
+    """Return the configured lock model for ``entry``, defaulting to U200."""
+    data = getattr(entry, "data", None)
+    if isinstance(data, dict) or hasattr(data, "get"):
+        model = data.get(CONF_MODEL)
+        if isinstance(model, str) and model:
+            return model
+    return MODEL_U200
+
 AUTH_SERVICE_UUID = "0000fcb9-0000-1000-8000-00805f9b34fb"
 U50_AUTH_SERVICE_UUID = "0000ffa0-0000-1000-8000-00805f9b34fb"
 U50_AUTH_WRITE_UUID = "0000ffb1-0000-1000-8000-00805f9b34fb"

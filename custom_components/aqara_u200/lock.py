@@ -13,7 +13,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import AqaraU200ConfigEntry
-from .const import DOMAIN, ENROL_KINDS
+from .const import DOMAIN, ENROL_KINDS, entry_model
 from .coordinator import AqaraU200Coordinator
 from .exceptions import AqaraU200Error
 
@@ -84,7 +84,7 @@ class AqaraU200Lock(CoordinatorEntity[AqaraU200Coordinator], LockEntity):
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, runtime.address)},
             manufacturer="Aqara",
-            model="U200",
+            model=entry_model(entry),
             name=entry.title,
         )
 

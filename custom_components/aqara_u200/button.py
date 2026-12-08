@@ -11,7 +11,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import AqaraU200ConfigEntry
-from .const import DOMAIN
+from .const import DOMAIN, entry_model
 from .coordinator import AqaraU200Coordinator
 from .exceptions import AqaraU200Error
 
@@ -66,7 +66,7 @@ class AqaraU200Refresh(CoordinatorEntity[AqaraU200Coordinator], ButtonEntity):
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, address)},
             manufacturer="Aqara",
-            model="U200",
+            model=entry_model(entry),
             name=entry.title,
         )
 
@@ -110,7 +110,7 @@ class AqaraU200EnableAction(CoordinatorEntity[AqaraU200Coordinator], ButtonEntit
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, address)},
             manufacturer="Aqara",
-            model="U200",
+            model=entry_model(entry),
             name=entry.title,
         )
 
