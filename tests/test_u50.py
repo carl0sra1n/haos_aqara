@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from aqara_ble import FlowPhase, LockEvent, LockOperation, U200ClientError
+from aqara_ble import LockEvent, LockOperation
 from aqara_ble.control_codec import encrypt_control_payload
 from aqara_ble.gatt_uuids import (
     AUTH_NOTIFY_UUID,
@@ -13,23 +13,36 @@ from aqara_ble.gatt_uuids import (
     CONTROL_WRITE_UUID,
 )
 from aqara_ble.kdf import REGION_BASE_URLS
-from homeassistant.const import CONF_PASSWORD
+from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
+from homeassistant.config_entries import SOURCE_BLUETOOTH
+from homeassistant.const import CONF_ADDRESS, CONF_PASSWORD
+from homeassistant.data_entry_flow import FlowResultType
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.aqara_u200.client import (
     AqaraU200BleClientAdapter,
     async_resolve_device_id,
     build_cloud_auth,
 )
+from custom_components.aqara_u200.config_flow import AqaraU200ConfigFlow
 from custom_components.aqara_u200.const import (
     AUTH_SERVICE_UUID,
     CONF_ACCOUNT,
+    CONF_DEVICE_ID,
     CONF_DISTRICT,
+    CONF_MODEL,
     CONF_REGION,
+    DOMAIN,
+    LUMI_MANUFACTURER_ID,
+    MODEL_U50,
     U50_AUTH_NOTIFY_UUID,
     U50_AUTH_SERVICE_UUID,
     U50_AUTH_WRITE_UUID,
+    U50_BLE_NAME,
     US_APP_SERVER,
 )
+from custom_components.aqara_u200.coordinator import AqaraU200Coordinator
+from custom_components.aqara_u200.lock import AqaraU200Lock
 from custom_components.aqara_u200.u50 import (
     U50GattClient,
     decode_u50_battery_frame,
@@ -320,10 +333,10 @@ def test_us_region_endpoint_override() -> None:
     assert REGION_BASE_URLS["US"] == US_APP_SERVER
 
 
-async def test_resolve_device_id_falls_back_to_single_lock_in_multi_device_account(
-    hass,
-) -> None:
+async def test_resolve_device_id_falls_back_to_single_lock_in_multi_device_account(hass) -> None:
     """When hub+sensors share an account and Lumi BLE MAC differs, pick the single lock."""
+    from aqara_ble import FlowPhase, U200ClientError
+
     fake_auth = SimpleNamespace(
         resolve_device_id=Mock(
             side_effect=U200ClientError(FlowPhase.LOGIN, "no mac match")
@@ -346,3 +359,68 @@ async def test_resolve_device_id_falls_back_to_single_lock_in_multi_device_accou
         )
 
     assert did == "matt.u50"
+
+
+async def test_bluetooth_discovery_u50_sets_model_and_device_info(hass) -> None:
+    """Bluetooth discovery via Lumi 0x4D4C / DA1L tags the config entry and entities as U50."""
+    flow = AqaraU200ConfigFlow()
+    flow.hass = hass
+    flow.context = {"source": SOURCE_BLUETOOTH}
+    discovery = BluetoothServiceInfoBleak(
+        name=U50_BLE_NAME,
+        address=U50_ADDR,
+        rssi=-58,
+        manufacturer_data={LUMI_MANUFACTURER_ID: bytes.fromhex("801e5d040041")},
+        service_data={},
+        service_uuids=[],
+        source="universalhub",
+        device=None,
+        advertisement=None,
+        connectable=True,
+        time=0.0,
+        tx_power=None,
+    )
+
+    confirm = await flow.async_step_bluetooth(discovery)
+    assert confirm["type"] is FlowResultType.MENU
+
+    with (
+        patch("custom_components.aqara_u200.config_flow.async_validate_cloud_auth", new=AsyncMock()),
+        patch(
+            "custom_components.aqara_u200.config_flow.async_resolve_device_id",
+            new=AsyncMock(return_value="matt.u50"),
+        ),
+        patch(
+            "custom_components.aqara_u200.config_flow.async_fetch_ltmk",
+            new=AsyncMock(return_value=bytes(32)),
+        ),
+    ):
+        created = await flow.async_step_cloud_cutter(
+            {
+                CONF_REGION: "US",
+                CONF_DISTRICT: "MX",
+                CONF_ACCOUNT: "user@example.com",
+                CONF_PASSWORD: "password",
+            }
+        )
+
+    assert created["type"] is FlowResultType.CREATE_ENTRY
+    assert created["title"] == "Aqara U50"
+    assert created["data"][CONF_MODEL] == MODEL_U50
+    assert created["data"][CONF_ADDRESS] == U50_ADDR
+    assert created["data"][CONF_DEVICE_ID] == "matt.u50"
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Aqara U50",
+        data=created["data"],
+    )
+    coordinator = AqaraU200Coordinator(
+        hass,
+        entry,
+        SimpleNamespace(state=SimpleNamespace(reachable=True, last_seen=None, rssi=-58)),
+        SimpleNamespace(control_enabled=True),
+    )
+    entry.runtime_data = SimpleNamespace(address=U50_ADDR, coordinator=coordinator)
+    entity = AqaraU200Lock(entry, coordinator)
+    assert entity.device_info["model"] == MODEL_U50

@@ -53,6 +53,7 @@ from .const import (
     CONF_DISTRICT,
     CONF_KEYPAD_WAKE_SWITCH,
     CONF_LTMK,
+    CONF_MODEL,
     CONF_OFFLINE_MODE,
     CONF_POLL_HOURS,
     CONF_REALTIME_STATE,
@@ -65,11 +66,15 @@ from .const import (
     DEFAULT_REALTIME_STATE,
     DEFAULT_REGION,
     DOMAIN,
+    LUMI_MANUFACTURER_ID,
     MAX_POLL_HOURS,
+    MODEL_U200,
+    MODEL_U50,
     SETUP_MODE_CLOUD,
     SETUP_MODE_CLOUD_CUTTER,
     SETUP_MODE_LOCAL,
     SUPPORTED_REGIONS,
+    U50_BLE_NAME,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -154,6 +159,7 @@ class AqaraU200ConfigFlow(ConfigFlow, domain=DOMAIN):
         """Initialize the config flow."""
         self._discovered_address: str | None = None
         self._discovered_name = "Aqara U200"
+        self._discovered_model = MODEL_U200
 
     @staticmethod
     @callback
@@ -174,7 +180,20 @@ class AqaraU200ConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
         self._discovered_address = discovery_info.address
-        self._discovered_name = discovery_info.name or "Aqara U200"
+        mfg_data = getattr(discovery_info, "manufacturer_data", None) or {}
+        is_u50 = (
+            discovery_info.name == U50_BLE_NAME
+            or LUMI_MANUFACTURER_ID in mfg_data
+        )
+        if is_u50:
+            self._discovered_model = MODEL_U50
+            if not discovery_info.name or discovery_info.name == U50_BLE_NAME:
+                self._discovered_name = "Aqara U50"
+            else:
+                self._discovered_name = discovery_info.name
+        else:
+            self._discovered_model = MODEL_U200
+            self._discovered_name = discovery_info.name or "Aqara U200"
         self.context["title_placeholders"] = {"name": self._discovered_name}
         return await self.async_step_confirm()
 
@@ -249,6 +268,8 @@ class AqaraU200ConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
             data[CONF_DEVICE_ID] = device_id
             data[CONF_SETUP_MODE] = mode
+            if self._discovered_model == MODEL_U50:
+                data[CONF_MODEL] = MODEL_U50
             options: dict[str, Any] = {
                 CONF_REALTIME_STATE: user_input.get(
                     CONF_REALTIME_STATE, DEFAULT_REALTIME_STATE
@@ -290,6 +311,8 @@ class AqaraU200ConfigFlow(ConfigFlow, domain=DOMAIN):
                     CONF_LTMK: ltmk_hex,
                     CONF_SETUP_MODE: SETUP_MODE_LOCAL,
                 }
+                if self._discovered_model == MODEL_U50:
+                    entry_data[CONF_MODEL] = MODEL_U50
                 title = (
                     self._discovered_name if not manual else f"Aqara U200 {address}"
                 )

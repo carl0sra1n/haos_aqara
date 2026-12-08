@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Set up Aqara U200",
+        "title": "Set up Aqara U200 / U50",
         "description": "Choose how this lock connects.",
         "menu_options": {
           "cloud": "Cloud (Aqara account + password)",
@@ -11,7 +11,7 @@
         }
       },
       "confirm": {
-        "title": "Set up Aqara U200",
+        "title": "Set up Aqara U200 / U50",
         "description": "Choose how this lock connects.",
         "menu_options": {
           "cloud": "Cloud (Aqara account + password)",
@@ -20,7 +20,7 @@
         }
       },
       "cloud": {
-        "title": "Aqara U200 — Cloud",
+        "title": "Aqara U200 / U50 — Cloud",
         "description": "The integration logs in through the Aqara cloud for each Bluetooth session. You can switch to offline (cloud-cut) later in Options.",
         "data": {
           "address": "Bluetooth address",
@@ -36,7 +36,7 @@
         }
       },
       "cloud_cutter": {
-        "title": "Aqara U200 — Cloud once, then local",
+        "title": "Aqara U200 / U50 — Cloud once, then local",
         "description": "Your account is used ONCE now to fetch the lock's device ID and long-term key, then the integration operates fully over Bluetooth with no further cloud calls.",
         "data": {
           "address": "Bluetooth address",
@@ -52,7 +52,7 @@
         }
       },
       "local": {
-        "title": "Aqara U200 — Local",
+        "title": "Aqara U200 / U50 — Local",
         "description": "Fully offline: no Aqara account is used. Provide the lock's Bluetooth address, its Aqara device ID, and its 32-byte long-term key (LTMK) as hex. See the docs for how to obtain the LTMK.",
         "data": {
           "address": "Bluetooth address",

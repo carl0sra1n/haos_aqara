@@ -1,5 +1,5 @@
 {
-  "name": "Aqara U200 BLE",
+  "name": "Aqara U200 / U50 BLE",
   "render_readme": true,
   "homeassistant": "2025.1.0"
 }

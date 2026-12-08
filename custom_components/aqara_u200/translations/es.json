@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Configurar Aqara U200",
+        "title": "Configurar Aqara U200 / U50",
         "description": "Elige cómo se conecta esta cerradura.",
         "menu_options": {
           "cloud": "Nube (cuenta Aqara + contraseña)",
@@ -11,7 +11,7 @@
         }
       },
       "confirm": {
-        "title": "Configurar Aqara U200",
+        "title": "Configurar Aqara U200 / U50",
         "description": "Elige cómo se conecta esta cerradura.",
         "menu_options": {
           "cloud": "Nube (cuenta Aqara + contraseña)",
@@ -20,7 +20,7 @@
         }
       },
       "cloud": {
-        "title": "Aqara U200 — Nube",
+        "title": "Aqara U200 / U50 — Nube",
         "description": "La integración inicia sesión en la nube de Aqara en cada sesión Bluetooth. Puedes pasar a offline (sin nube) después en Opciones.",
         "data": {
           "address": "Dirección Bluetooth",
@@ -36,7 +36,7 @@
         }
       },
       "cloud_cutter": {
-        "title": "Aqara U200 — Nube una vez, luego local",
+        "title": "Aqara U200 / U50 — Nube una vez, luego local",
         "description": "Tu cuenta se usa UNA vez ahora para sacar el ID de dispositivo y la clave maestra de la cerradura; después la integración funciona por Bluetooth sin más llamadas a la nube.",
         "data": {
           "address": "Dirección Bluetooth",
@@ -52,7 +52,7 @@
         }
       },
       "local": {
-        "title": "Aqara U200 — Local",
+        "title": "Aqara U200 / U50 — Local",
         "description": "Totalmente offline: no se usa ninguna cuenta Aqara. Indica la dirección Bluetooth, el ID de dispositivo Aqara y la clave maestra de 32 bytes (LTMK) en hex. Consulta la documentación para obtener el LTMK.",
         "data": {
           "address": "Dirección Bluetooth",

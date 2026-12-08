@@ -1,9 +1,18 @@
 {
   "domain": "aqara_u200",
-  "name": "Aqara U200 BLE",
+  "name": "Aqara U200 / U50 BLE",
   "bluetooth": [
     {
       "service_uuid": "0000fcb9-0000-1000-8000-00805f9b34fb",
+      "connectable": true
+    },
+    {
+      "manufacturer_id": 19788,
+      "manufacturer_data_start": [128, 30, 93],
+      "connectable": true
+    },
+    {
+      "local_name": "DA1L",
       "connectable": true
     }
   ],
