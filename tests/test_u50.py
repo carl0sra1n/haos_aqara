@@ -1,9 +1,17 @@
-"""Tests for Aqara cloud US endpoint override and U50 BLE compatibility."""
+"""Tests for Aqara U50 (aqara.lock.aus001) BLE compatibility."""
 
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
-from aqara_ble import FlowPhase, U200ClientError
+from aqara_ble import FlowPhase, LockEvent, U200ClientError
+from aqara_ble.control_codec import encrypt_control_payload
+from aqara_ble.gatt_uuids import (
+    AUTH_NOTIFY_UUID,
+    AUTH_WRITE_UUID,
+    AUX_NOTIFY_UUID,
+    CONTROL_NOTIFY_UUID,
+    CONTROL_WRITE_UUID,
+)
 from aqara_ble.kdf import REGION_BASE_URLS
 from homeassistant.const import CONF_PASSWORD
 
@@ -12,13 +20,152 @@ from custom_components.aqara_u200.client import (
     build_cloud_auth,
 )
 from custom_components.aqara_u200.const import (
+    AUTH_SERVICE_UUID,
     CONF_ACCOUNT,
     CONF_DISTRICT,
     CONF_REGION,
+    U50_AUTH_NOTIFY_UUID,
+    U50_AUTH_SERVICE_UUID,
+    U50_AUTH_WRITE_UUID,
     US_APP_SERVER,
+)
+from custom_components.aqara_u200.u50 import (
+    U50GattClient,
+    decode_u50_battery_frame,
+    decode_u50_bolt_frame,
+    extract_u50_observed_locked,
+    fix_u50_realtime_event,
+    is_u50_services,
 )
 
 U50_ADDR = "11:22:33:44:55:66"
+SESSION_KEY_HEX = "00112233445566778899aabbccddeeff"
+SESSION_NONCE_HEX = "000102030405060708090a0b0c"
+
+
+def _u50_connection() -> SimpleNamespace:
+    return SimpleNamespace(
+        services=[SimpleNamespace(uuid=U50_AUTH_SERVICE_UUID)],
+        disconnect=AsyncMock(),
+        write_gatt_char=AsyncMock(),
+        start_notify=AsyncMock(),
+        stop_notify=AsyncMock(),
+    )
+
+
+def _u200_connection() -> SimpleNamespace:
+    return SimpleNamespace(
+        services=[SimpleNamespace(uuid=AUTH_SERVICE_UUID)],
+        disconnect=AsyncMock(),
+    )
+
+
+def test_is_u50_services_distinguishes_u50_u200_and_mocks() -> None:
+    """Detect FFA0-only locks without touching U200 or mocks without services."""
+    assert is_u50_services(_u50_connection()) is True
+    assert is_u50_services(_u200_connection()) is False
+    assert is_u50_services(SimpleNamespace()) is False
+
+
+async def test_u50_gatt_client_maps_auth_uuids_and_captures_control() -> None:
+    """Map ff07/ff08 -> ffb1/ffb2, skip ff92, and record ff62 notifications."""
+    raw_client = _u50_connection()
+    proxy = U50GattClient(raw_client)
+
+    await proxy.write_gatt_char(AUTH_WRITE_UUID, b"\x5a\x00", response=False)
+    await proxy.write_gatt_char(CONTROL_WRITE_UUID, b"\x01\xab", response=False)
+    assert raw_client.write_gatt_char.await_args_list[0].args == (
+        U50_AUTH_WRITE_UUID,
+        b"\x5a\x00",
+    )
+    assert raw_client.write_gatt_char.await_args_list[1].args == (
+        CONTROL_WRITE_UUID,
+        b"\x01\xab",
+    )
+
+    try:
+        await proxy.start_notify(AUX_NOTIFY_UUID, lambda *_: None)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected ValueError for absent ff92")
+
+    await proxy.stop_notify(AUX_NOTIFY_UUID)
+    await proxy.start_notify(AUTH_NOTIFY_UUID, lambda *_: None)
+    assert raw_client.start_notify.await_args_list[0].args[0] == U50_AUTH_NOTIFY_UUID
+
+    forwarded: list[bytes] = []
+    await proxy.start_notify(
+        CONTROL_NOTIFY_UUID, lambda _s, data: forwarded.append(bytes(data))
+    )
+    control_uuid, wrapped_cb = raw_client.start_notify.await_args_list[1].args
+    assert control_uuid == CONTROL_NOTIFY_UUID
+    wrapped_cb(object(), bytearray(b"\x01\xaa\xbb"))
+    assert proxy.captured_control_frames == [b"\x01\xaa\xbb"]
+    assert forwarded == [b"\x01\xaa\xbb"]
+
+
+def test_decode_u50_frames_and_extract_observed_state() -> None:
+    """U50 0x15/0x07/0x1d frames and 0x4f battery decode accurately."""
+    assert decode_u50_bolt_frame(bytes.fromhex("0700040000009401ff1721")) is True
+    assert decode_u50_bolt_frame(bytes.fromhex("0700060000009401ff97d2")) is False
+    assert decode_u50_bolt_frame(bytes.fromhex("1504e446186b45dd")) is True
+    assert decode_u50_bolt_frame(bytes.fromhex("15060047186b9dfc")) is False
+    assert decode_u50_bolt_frame(bytes.fromhex("1da100000000")) is True
+    assert decode_u50_bolt_frame(bytes.fromhex("1da000000000")) is False
+    assert decode_u50_bolt_frame(bytes.fromhex("1d0000000000")) is None
+    assert decode_u50_battery_frame(bytes.fromhex("4f005d5df54f")) == 93
+
+    session = SimpleNamespace(
+        session_key_hex=SESSION_KEY_HEX,
+        nonce_hex=SESSION_NONCE_HEX,
+    )
+    frames = [
+        b"\x81" + encrypt_control_payload(
+            SESSION_KEY_HEX, SESSION_NONCE_HEX, plaintext=bytes.fromhex("74007706")
+        ),
+        b"\x01" + encrypt_control_payload(
+            SESSION_KEY_HEX, SESSION_NONCE_HEX, plaintext=bytes.fromhex("1d0000000000")
+        ),
+        b"\x01" + encrypt_control_payload(
+            SESSION_KEY_HEX, SESSION_NONCE_HEX, plaintext=bytes.fromhex("15060047186b9dfc")
+        ),
+        b"\x01" + encrypt_control_payload(
+            SESSION_KEY_HEX, SESSION_NONCE_HEX, plaintext=bytes.fromhex("1da000000000")
+        ),
+    ]
+    assert extract_u50_observed_locked(frames, session) is False
+
+
+def test_fix_u50_realtime_event() -> None:
+    """Translate U50 0x15 / 0x1d / 0x4f frames without assuming 0x1d is locked."""
+    ev_start_unlock = fix_u50_realtime_event(
+        LockEvent("1d0000000000ff46186bcddb", "locked", locked=True, timestamp=10)
+    )
+    assert ev_start_unlock.locked is None
+    assert ev_start_unlock.kind == "status"
+
+    ev_status_open = fix_u50_realtime_event(
+        LockEvent("15060047186b9dfc", "status", locked=None, timestamp=20)
+    )
+    assert ev_status_open.locked is False
+    assert ev_status_open.kind == "unlocked"
+
+    ev_status_locked = fix_u50_realtime_event(
+        LockEvent("1504e446186b45dd", "status", locked=None, timestamp=30)
+    )
+    assert ev_status_locked.locked is True
+    assert ev_status_locked.kind == "locked"
+
+    ev_ble_unlock = fix_u50_realtime_event(
+        LockEvent("1da0000000000047186b65d1", "locked", locked=True, timestamp=40)
+    )
+    assert ev_ble_unlock.locked is False
+    assert ev_ble_unlock.kind == "unlocked"
+
+    ev_batt = fix_u50_realtime_event(LockEvent("4f005d5df54f", "unknown"))
+    assert ev_batt.kind == "battery"
+    assert ev_batt.battery_percent == 93
 
 
 def test_us_region_endpoint_override() -> None:
