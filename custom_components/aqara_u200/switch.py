@@ -26,7 +26,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import AqaraU200ConfigEntry
-from .const import DOMAIN, entry_model
+from .const import DOMAIN, MODEL_U50, entry_model
 from .coordinator import AqaraU200Coordinator, AqaraU200RuntimeSnapshot
 from .exceptions import AqaraU200Error
 
@@ -53,15 +53,19 @@ async def async_setup_entry(
     """Set up the Aqara U200 boolean-setting switches."""
     del hass
     coordinator = entry.runtime_data.coordinator
-    async_add_entities(
-        [
+    entities: list[SwitchEntity] = []
+    if entry_model(entry) != MODEL_U50:
+        entities.append(
             AqaraU200SettingSwitch(
                 entry,
                 coordinator,
                 key="assist_turn",
                 is_on_fn=lambda data: data.assist_turn,
                 setter=coordinator.async_set_assist_turn,
-            ),
+            )
+        )
+    entities.extend(
+        [
             AqaraU200SettingSwitch(
                 entry,
                 coordinator,
@@ -78,6 +82,7 @@ async def async_setup_entry(
             ),
         ]
     )
+    async_add_entities(entities)
 
 
 class AqaraU200SettingSwitch(CoordinatorEntity[AqaraU200Coordinator], SwitchEntity):

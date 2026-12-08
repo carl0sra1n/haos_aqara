@@ -591,3 +591,60 @@ async def test_u50_battery_loop_settles_without_u200_only_settings(hass) -> None
 
     assert coordinator._poll_seconds != ROTATION_FILL_SECONDS
     assert intervals[-1] == coordinator._poll_seconds
+
+
+async def test_u50_platforms_expose_only_supported_entities(hass) -> None:
+    """U50 entries register only verified U50 entities across all platforms."""
+    from custom_components.aqara_u200 import (
+        binary_sensor,
+        button,
+        lock,
+        number,
+        select,
+        sensor,
+        switch,
+    )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Aqara U50",
+        data={CONF_MODEL: MODEL_U50},
+    )
+    coordinator = AqaraU200Coordinator(
+        hass,
+        entry,
+        SimpleNamespace(state=SimpleNamespace(reachable=True, last_seen=None, rssi=-55)),
+        _U50SyncClient(start_is_u50=True),
+    )
+    entry.runtime_data = SimpleNamespace(address=U50_ADDR, coordinator=coordinator)
+
+    keys_by_platform: dict[str, set[str | None]] = {}
+    for name, platform in (
+        ("lock", lock),
+        ("binary_sensor", binary_sensor),
+        ("sensor", sensor),
+        ("switch", switch),
+        ("number", number),
+        ("select", select),
+        ("button", button),
+    ):
+        added: list[object] = []
+        await platform.async_setup_entry(
+            hass, entry, lambda new, *a, **k: added.extend(new)
+        )
+        keys_by_platform[name] = {getattr(e, "translation_key", None) for e in added}
+
+    assert keys_by_platform["lock"] == {None}
+    assert keys_by_platform["binary_sensor"] == {"connectivity"}
+    assert keys_by_platform["sensor"] == {"battery", "rssi"}
+    assert keys_by_platform["switch"] == {
+        "auxiliary_close_to_lock",
+        "auxiliary_resume_lock",
+    }
+    assert keys_by_platform["number"] == {
+        "verify_fail_time",
+        "auto_lockup_relock_delay",
+        "auto_lock_on_close_delay",
+    }
+    assert keys_by_platform["select"] == {"alert_volume"}
+    assert keys_by_platform["button"] == {"refresh"}

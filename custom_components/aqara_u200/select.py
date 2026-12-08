@@ -19,7 +19,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import AqaraU200ConfigEntry
-from .const import DOMAIN, LANGUAGE_OPTIONS, entry_model
+from .const import DOMAIN, LANGUAGE_OPTIONS, MODEL_U50, entry_model
 from .coordinator import AqaraU200Coordinator
 from .exceptions import AqaraU200Error
 
@@ -43,13 +43,15 @@ async def async_setup_entry(
     """Set up the Aqara U200 select entities (settable settings)."""
     del hass
     coordinator = entry.runtime_data.coordinator
-    async_add_entities(
-        [
-            AqaraU200AlertVolumeSelect(entry, coordinator),
-            AqaraU200AlarmVolumeSelect(entry, coordinator),
-            AqaraU200LanguageSelect(entry, coordinator),
-        ]
-    )
+    entities: list[SelectEntity] = [AqaraU200AlertVolumeSelect(entry, coordinator)]
+    if entry_model(entry) != MODEL_U50:
+        entities.extend(
+            [
+                AqaraU200AlarmVolumeSelect(entry, coordinator),
+                AqaraU200LanguageSelect(entry, coordinator),
+            ]
+        )
+    async_add_entities(entities)
 
 
 class _AqaraU200SelectBase(CoordinatorEntity[AqaraU200Coordinator], SelectEntity):

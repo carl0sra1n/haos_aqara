@@ -11,7 +11,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import AqaraU200ConfigEntry
-from .const import DOMAIN, entry_model
+from .const import DOMAIN, MODEL_U50, entry_model
 from .coordinator import AqaraU200Coordinator
 from .exceptions import AqaraU200Error
 
@@ -24,23 +24,25 @@ async def async_setup_entry(
     """Set up the Aqara U200 refresh button and the auxiliary-locking enables."""
     del hass
     coordinator = entry.runtime_data.coordinator
-    async_add_entities(
-        [
-            AqaraU200Refresh(entry, coordinator),
-            AqaraU200EnableAction(
-                entry,
-                coordinator,
-                key="enable_auxiliary_locking_on_close",
-                action=coordinator.async_enable_auxiliary_locking_on_close,
-            ),
-            AqaraU200EnableAction(
-                entry,
-                coordinator,
-                key="enable_auxiliary_locking_relock",
-                action=coordinator.async_enable_auxiliary_locking_relock,
-            ),
-        ]
-    )
+    entities: list[ButtonEntity] = [AqaraU200Refresh(entry, coordinator)]
+    if entry_model(entry) != MODEL_U50:
+        entities.extend(
+            [
+                AqaraU200EnableAction(
+                    entry,
+                    coordinator,
+                    key="enable_auxiliary_locking_on_close",
+                    action=coordinator.async_enable_auxiliary_locking_on_close,
+                ),
+                AqaraU200EnableAction(
+                    entry,
+                    coordinator,
+                    key="enable_auxiliary_locking_relock",
+                    action=coordinator.async_enable_auxiliary_locking_relock,
+                ),
+            ]
+        )
+    async_add_entities(entities)
 
 
 class AqaraU200Refresh(CoordinatorEntity[AqaraU200Coordinator], ButtonEntity):

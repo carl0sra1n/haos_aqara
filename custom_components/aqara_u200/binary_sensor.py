@@ -11,7 +11,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import AqaraU200ConfigEntry
-from .const import DOMAIN, entry_model
+from .const import DOMAIN, MODEL_U50, entry_model
 from .coordinator import AqaraU200Coordinator
 
 
@@ -23,13 +23,15 @@ async def async_setup_entry(
     """Set up the Aqara U200 binary sensors (connectivity, assist turn, pull spring)."""
     del hass
     coordinator = entry.runtime_data.coordinator
-    async_add_entities(
-        [
-            AqaraU200Connectivity(entry, coordinator),
-            AqaraU200AssistTurn(entry, coordinator),
-            AqaraU200PullSpring(entry, coordinator),
-        ]
-    )
+    entities: list[BinarySensorEntity] = [AqaraU200Connectivity(entry, coordinator)]
+    if entry_model(entry) != MODEL_U50:
+        entities.extend(
+            [
+                AqaraU200AssistTurn(entry, coordinator),
+                AqaraU200PullSpring(entry, coordinator),
+            ]
+        )
+    async_add_entities(entities)
 
 
 class _AqaraU200FeatureBinary(

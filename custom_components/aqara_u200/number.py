@@ -38,7 +38,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import AqaraU200ConfigEntry
-from .const import DOMAIN, entry_model
+from .const import DOMAIN, MODEL_U50, entry_model
 from .coordinator import AqaraU200Coordinator, AqaraU200RuntimeSnapshot
 from .exceptions import AqaraU200Error
 
@@ -51,8 +51,9 @@ async def async_setup_entry(
     """Set up the Aqara U200 set-only timer number entities."""
     del hass
     coordinator = entry.runtime_data.coordinator
-    async_add_entities(
-        [
+    entities: list[NumberEntity] = []
+    if entry_model(entry) != MODEL_U50:
+        entities.append(
             AqaraU200TimerNumber(
                 entry,
                 coordinator,
@@ -67,7 +68,10 @@ async def async_setup_entry(
                 # subsystem is awake and stays unknown otherwise (like volume/
                 # language). See docstring.
                 value_fn=lambda data: data.alert_delay,
-            ),
+            )
+        )
+    entities.extend(
+        [
             AqaraU200TimerNumber(
                 entry,
                 coordinator,
@@ -101,6 +105,7 @@ async def async_setup_entry(
             ),
         ]
     )
+    async_add_entities(entities)
 
 
 class AqaraU200TimerNumber(CoordinatorEntity[AqaraU200Coordinator], NumberEntity):
