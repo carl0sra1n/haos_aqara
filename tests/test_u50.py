@@ -31,10 +31,12 @@ from custom_components.aqara_u200.const import (
     CONF_DEVICE_ID,
     CONF_DISTRICT,
     CONF_MODEL,
+    CONF_POLL_HOURS,
     CONF_REGION,
     DOMAIN,
     LUMI_MANUFACTURER_ID,
     MODEL_U50,
+    ROTATION_FILL_SECONDS,
     U50_AUTH_NOTIFY_UUID,
     U50_AUTH_SERVICE_UUID,
     U50_AUTH_WRITE_UUID,
@@ -475,3 +477,117 @@ async def test_manual_cloud_setup_detects_u50_from_bluetooth_cache(hass) -> None
     assert created["type"] is FlowResultType.CREATE_ENTRY
     assert created["title"] == f"Aqara U50 {U50_ADDR.lower()}"
     assert created["data"][CONF_MODEL] == MODEL_U50
+
+
+class _U50SyncClient:
+    """Fake U50 client that detects U50 on state read and records every read method."""
+
+    control_enabled = True
+
+    def __init__(self, *, start_is_u50: bool = False) -> None:
+        self.is_u50 = start_is_u50
+        self.calls: list[str] = []
+
+    async def async_read_lock_status(self) -> bool:
+        self.calls.append("state")
+        self.is_u50 = True
+        return True
+
+    async def async_read_battery(self) -> int:
+        self.calls.append("battery")
+        return 93
+
+    async def async_read_auxiliary_locking(self) -> dict[str, bool]:
+        self.calls.append("auxiliary_locking")
+        return {
+            "touch_to_lock": False,
+            "close_to_lock": True,
+            "resume_lock": False,
+            "any_unlock_lock": False,
+        }
+
+    async def async_read_auto_lockup_delay(self) -> int:
+        self.calls.append("auto_lockup_relock_delay")
+        return 0
+
+    async def async_read_auto_lock_time(self) -> int:
+        self.calls.append("auto_lock_on_close_delay")
+        return 5
+
+    async def async_read_alert_volume(self) -> str:
+        self.calls.append("alert_volume")
+        return "high"
+
+    async def async_read_verify_fail_time(self) -> int:
+        self.calls.append("verify_fail_time")
+        return 1800
+
+    async def async_read_door_type(self) -> str | None:
+        self.calls.append("door_type")
+        return None
+
+
+async def test_u50_coordinator_refresh_skips_u200_only_reads(hass) -> None:
+    """Even when a manual entry detects FFA0 only on first read, skip U200-only opcodes."""
+    entry = MockConfigEntry(domain=DOMAIN, title="Aqara U200", data={})
+    client = _U50SyncClient(start_is_u50=False)
+    coordinator = AqaraU200Coordinator(
+        hass,
+        entry,
+        SimpleNamespace(state=SimpleNamespace(reachable=True, last_seen=None, rssi=-55)),
+        client,
+    )
+
+    with patch("custom_components.aqara_u200.coordinator.asyncio.sleep"):
+        await coordinator.async_refresh_all()
+
+    assert coordinator.is_u50 is True
+    assert client.calls == [
+        "state",
+        "battery",
+        "auxiliary_locking",
+        "auto_lockup_relock_delay",
+        "auto_lock_on_close_delay",
+        "verify_fail_time",
+        "alert_volume",
+    ]
+    assert coordinator.data.battery_percent == 93
+    assert coordinator.data.auto_lock_on_close_delay == 5
+    assert coordinator.data.verify_fail_time == 1800
+
+
+async def test_u50_battery_loop_settles_without_u200_only_settings(hass) -> None:
+    """U50 steady polling must not stay stuck in ROTATION_FILL_SECONDS waiting on U200 fields."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Aqara U50",
+        data={CONF_MODEL: MODEL_U50},
+        options={CONF_POLL_HOURS: 2},
+    )
+    client = _U50SyncClient(start_is_u50=True)
+    coordinator = AqaraU200Coordinator(
+        hass,
+        entry,
+        SimpleNamespace(state=SimpleNamespace(reachable=True, last_seen=None, rssi=-55)),
+        client,
+    )
+
+    intervals: list[float] = []
+    cycles = {"n": 0}
+
+    async def fake_wait_for(awaitable, timeout):
+        awaitable.close()
+        intervals.append(timeout)
+        cycles["n"] += 1
+        if cycles["n"] >= 10:
+            coordinator._battery_stop.set()
+        raise TimeoutError
+
+    with patch(
+        "custom_components.aqara_u200.coordinator.asyncio.wait_for",
+        new=fake_wait_for,
+    ):
+        await coordinator._async_battery_loop()
+
+    assert coordinator._poll_seconds != ROTATION_FILL_SECONDS
+    assert intervals[-1] == coordinator._poll_seconds

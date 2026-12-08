@@ -27,12 +27,14 @@ from .const import (
     EVENT_ENROL_PROGRESS,
     EVENT_KEYPAD_PRESS_REQUIRED,
     LANGUAGE_PRESENCE_WINDOW_SECONDS,
+    MODEL_U50,
     PRESENCE_POLL_SECONDS,
     REALTIME_GAP_SECONDS,
     REALTIME_SESSION_SECONDS,
     REFRESH_GAP_SECONDS,
     ROTATION_FILL_SECONDS,
     ROTATION_POLL_SECONDS,
+    entry_model,
 )
 from .exceptions import (
     AqaraU200AuthenticationError,
@@ -48,6 +50,37 @@ _LOGGER = logging.getLogger(__name__)
 #: (aqara_ble.build_set_auxiliary_locking) expects. The switches only expose two of
 #: them (close_to_lock, resume_lock); the others are preserved by read-modify-write.
 _AUXILIARY_TOGGLES = ("touch_to_lock", "close_to_lock", "resume_lock", "any_unlock_lock")
+
+# Reads confirmed live on Aqara U50 (deadbolt) — excludes U200 mortise/front-panel ops.
+_U50_READ_TASKS: tuple[str, ...] = (
+    "state",
+    "battery",
+    "auxiliary_locking",
+    "auto_lockup_relock_delay",
+    "auto_lock_on_close_delay",
+    "verify_fail_time",
+    "alert_volume",
+)
+
+# Each config setting is read in its OWN burst: the lock reliably serves only
+# one read per BLE burst, so the old single "config" read dropped all but the last.
+_U200_POLL_TASKS: tuple[str, ...] = (
+    "state",
+    "battery",
+    "door_type",
+    "assist_turn",
+    "pull_spring",
+    "auxiliary_locking",
+    "auto_lockup_relock_delay",
+    "auto_lock_on_close_delay",
+    "verify_fail_time",
+    "alert_delay",
+    "system_volume",
+    "language",
+    "alert_volume",
+    "alarm_volume",
+)
+_U200_REFRESH_ORDER: tuple[str, ...] = (*_U200_POLL_TASKS, "credentials")
 
 
 @dataclass(slots=True, frozen=True)
@@ -285,57 +318,56 @@ class AqaraU200Coordinator(DataUpdateCoordinator[AqaraU200RuntimeSnapshot]):
             return  # stopped during the initial delay
         except TimeoutError:
             pass
-        tasks = (
-            "state",
-            "battery",
-            "door_type",
-            "assist_turn",
-            "pull_spring",
-            "auxiliary_locking",
-            "auto_lockup_relock_delay",
-            "auto_lock_on_close_delay",
-            "verify_fail_time",
-            "alert_delay",
-            # Each config setting is read in its OWN burst: the lock reliably
-            # serves only one read per BLE burst, so the old single "config"
-            # (batched) read dropped all but the last opcode (see client.py).
-            "system_volume",
-            "language",
-            "alert_volume",
-            "alarm_volume",
-        )
         index = 0
         while not self._battery_stop.is_set():
             # HA's Bluetooth proxy reliably serves only ONE connect+read per burst
             # for this lock — a second back-to-back read times out. So read exactly
             # one value per cycle and rotate, giving each read a clean connection.
+            tasks = _U50_READ_TASKS if self.is_u50 else _U200_POLL_TASKS
             await self._async_do_read(tasks[index % len(tasks)])
             index += 1
-            # verify_fail_time is deliberately EXCLUDED: its read decoder is
-            # best-effort (INFERRED) and may return None on every attempt, so
-            # gating completeness on it would keep the loop on the fast fill
-            # interval forever (battery drain). The two auto-lock delays are
-            # proven, so they belong here. alert_delay is EXCLUDED for the same
-            # reason: it is front-panel gated and reads None whenever the keypad
-            # alarm subsystem sleeps, which is most of the time. The four config
-            # reads (system_volume/language/alert_volume/alarm_volume) are EXCLUDED
-            # too for the same reason: front-panel gated, so gating completeness on
-            # them would keep the loop on the fast fill interval forever.
-            have_all = (
-                self._battery_percent is not None
-                and self._settings.door_type is not None
-                and self._settings.assist_turn is not None
-                and self._settings.pull_spring_enabled is not None
-                and self._settings.auxiliary_locking is not None
-                and self._settings.auto_lockup_relock_delay is not None
-                and self._settings.auto_lock_on_close_delay is not None
-            )
+            have_all = self._have_all_required_reads()
             interval = self._poll_seconds if have_all else ROTATION_FILL_SECONDS
             try:
                 await asyncio.wait_for(self._battery_stop.wait(), timeout=interval)
                 return
             except TimeoutError:
                 continue
+
+    @property
+    def is_u50(self) -> bool:
+        """Return whether the configured or connected lock is an Aqara U50."""
+        return (
+            entry_model(self._entry) == MODEL_U50
+            or bool(getattr(self.client, "is_u50", False))
+        )
+
+    def _have_all_required_reads(self) -> bool:
+        """Return whether every proven value for the active lock model has landed.
+
+        Excludes INFERRED / front-panel-gated reads (verify_fail_time,
+        alert_delay, system_volume, language, alert_volume, alarm_volume) and on
+        U50 excludes U200-only hardware settings so the poll settles on the slow
+        interval instead of hammering ROTATION_FILL_SECONDS indefinitely.
+        """
+        common = (
+            self._battery_percent is not None
+            and self._settings.auxiliary_locking is not None
+            and self._settings.auto_lockup_relock_delay is not None
+            and self._settings.auto_lock_on_close_delay is not None
+        )
+        if self.is_u50:
+            return common
+        return (
+            common
+            and self._settings.door_type is not None
+            and self._settings.assist_turn is not None
+            and self._settings.pull_spring_enabled is not None
+        )
+
+    def _refresh_order(self) -> tuple[str, ...]:
+        """Return the ordered read list for the active lock model."""
+        return _U50_READ_TASKS if self.is_u50 else _U200_REFRESH_ORDER
 
     @property
     def _poll_seconds(self) -> float:
@@ -348,7 +380,7 @@ class AqaraU200Coordinator(DataUpdateCoordinator[AqaraU200RuntimeSnapshot]):
         return hours * 3600.0 if hours > 0 else ROTATION_POLL_SECONDS
 
     async def async_refresh_all(self) -> None:
-        """Read every value once over BLE, retrying whatever didn't land.
+        """Read every supported value once over BLE, retrying whatever didn't land.
 
         On-demand: rotates through state/battery/settings sequentially so each read
         gets a clean connection (HA's Bluetooth proxy dislikes back-to-back reads).
@@ -361,37 +393,23 @@ class AqaraU200Coordinator(DataUpdateCoordinator[AqaraU200RuntimeSnapshot]):
         first lap, so a one-off proxy hiccup doesn't leave a value stuck
         'unknown' until the next restart or a manual Refresh press.
         """
-        order = (
-            "state",
-            "battery",
-            "door_type",
-            "assist_turn",
-            "pull_spring",
-            "auxiliary_locking",
-            "auto_lockup_relock_delay",
-            "auto_lock_on_close_delay",
-            "verify_fail_time",
-            "alert_delay",
-            # Read each config setting in its own burst (see _async_battery_loop).
-            "system_volume",
-            "language",
-            "alert_volume",
-            "alarm_volume",
-            "credentials",
-        )
-        await self._async_refresh_pass(order, gap_before_first=False)
+        await self._async_refresh_pass(self._refresh_order(), gap_before_first=False)
 
-        missing = [name for name in order if self._is_unread(name)]
+        missing = [name for name in self._refresh_order() if self._is_unread(name)]
         if missing:
             await self._async_refresh_pass(missing, gap_before_first=True)
 
     async def _async_refresh_pass(self, names: tuple[str, ...] | list[str], *, gap_before_first: bool) -> None:
-        """Read each name in order, pacing every read with REFRESH_GAP_SECONDS."""
-        for index, name in enumerate(names):
+        """Read each supported name in order, pacing every read with REFRESH_GAP_SECONDS."""
+        slept_index = 0
+        for name in names:
             if self._battery_stop.is_set():
                 return
-            if index > 0 or gap_before_first:
+            if self.is_u50 and name not in _U50_READ_TASKS:
+                continue
+            if slept_index > 0 or gap_before_first:
                 await asyncio.sleep(REFRESH_GAP_SECONDS)
+            slept_index += 1
             await self._async_do_read(name)
 
     def _is_unread(self, name: str) -> bool:
