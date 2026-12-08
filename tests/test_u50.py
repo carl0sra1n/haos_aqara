@@ -3,7 +3,8 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from aqara_ble import LockEvent, LockOperation
+import pytest
+from aqara_ble import LockEvent, LockOperation, U200ClientError
 from aqara_ble.control_codec import encrypt_control_payload
 from aqara_ble.gatt_uuids import (
     AUTH_NOTIFY_UUID,
@@ -52,6 +53,7 @@ from custom_components.aqara_u200.u50 import (
     extract_u50_observed_locked,
     fix_u50_realtime_event,
     is_u50_services,
+    operate_u50_fast,
 )
 
 U50_ADDR = "11:22:33:44:55:66"
@@ -648,3 +650,175 @@ async def test_u50_platforms_expose_only_supported_entities(hass) -> None:
     }
     assert keys_by_platform["select"] == {"alert_volume"}
     assert keys_by_platform["button"] == {"refresh"}
+
+
+async def test_operate_u50_fast_returns_immediately_on_push() -> None:
+    """Exit post_auth as soon as 0x15 arrives instead of sleeping the full listen window."""
+    sent: list[bytes] = []
+    frames = iter([bytes.fromhex("74007706"), bytes.fromhex("15060047186b9dfc")])
+
+    class _FakeCtx:
+        async def send_control(self, plaintext: bytes, *, write_prefix: int = 0x01) -> None:
+            del write_prefix
+            sent.append(bytes(plaintext))
+
+        async def read_control(self, *, timeout: float) -> bytes | None:
+            del timeout
+            return next(frames, None)
+
+    async def _fake_run(**kwargs):
+        await kwargs["post_auth"](_FakeCtx())
+        return SimpleNamespace(), SimpleNamespace(), None
+
+    with patch(
+        "custom_components.aqara_u200.u50.run_authenticated_lock_operation",
+        side_effect=_fake_run,
+    ):
+        observed = await operate_u50_fast(
+            gatt_client=U50GattClient(_u50_connection()),
+            auth=None,
+            device_id="matt.u50",
+            region="US",
+            ltmk=bytes(32),
+            operation=LockOperation.UNLOCK,
+            listen_after=3.0,
+        )
+
+    assert observed is False
+    # Never sent fallback 070107 because 0x15 answered immediately.
+    assert len(sent) == 1
+
+
+async def test_operate_u50_fast_falls_back_in_session_to_070107() -> None:
+    """When no 0x15/0x1d arrives before listen timeout, send 070107 in the same session."""
+    sent: list[bytes] = []
+    frames = iter(
+        [
+            bytes.fromhex("74007706"),
+            None,
+            bytes.fromhex("0700040000009401ff1721"),
+        ]
+    )
+
+    class _FakeCtx:
+        async def send_control(self, plaintext: bytes, *, write_prefix: int = 0x01) -> None:
+            del write_prefix
+            sent.append(bytes(plaintext))
+
+        async def read_control(self, *, timeout: float) -> bytes | None:
+            del timeout
+            return next(frames, None)
+
+    async def _fake_run(**kwargs):
+        await kwargs["post_auth"](_FakeCtx())
+        return SimpleNamespace(), SimpleNamespace(), None
+
+    with patch(
+        "custom_components.aqara_u200.u50.run_authenticated_lock_operation",
+        side_effect=_fake_run,
+    ) as run_mock:
+        observed = await operate_u50_fast(
+            gatt_client=U50GattClient(_u50_connection()),
+            auth=None,
+            device_id="matt.u50",
+            region="US",
+            ltmk=bytes(32),
+            operation=LockOperation.LOCK,
+            listen_after=0.5,
+        )
+
+    assert observed is True
+    assert run_mock.await_count == 1
+    assert len(sent) == 2
+    assert sent[1] == bytes.fromhex("070107")
+
+
+async def test_operate_u50_fast_raises_without_ack() -> None:
+    """Raise U200ClientError if U50 neither acknowledges 0x74 nor reports bolt state."""
+
+    class _SilentCtx:
+        async def send_control(self, plaintext: bytes, *, write_prefix: int = 0x01) -> None:
+            del plaintext, write_prefix
+
+        async def read_control(self, *, timeout: float) -> bytes | None:
+            del timeout
+            return None
+
+    async def _fake_run(**kwargs):
+        await kwargs["post_auth"](_SilentCtx())
+        return SimpleNamespace(), SimpleNamespace(), None
+
+    with (
+        patch(
+            "custom_components.aqara_u200.u50.run_authenticated_lock_operation",
+            side_effect=_fake_run,
+        ),
+        pytest.raises(U200ClientError),
+    ):
+        await operate_u50_fast(
+            gatt_client=U50GattClient(_u50_connection()),
+            auth=None,
+            device_id="matt.u50",
+            region="US",
+            ltmk=bytes(32),
+            operation=LockOperation.UNLOCK,
+            listen_after=0.5,
+        )
+
+
+async def test_offline_adapter_omits_cloud_auth_for_ble_ops() -> None:
+    """When LTMK is set, from_gatt skips CloudAuthManager on BLE ops (kept for OTA)."""
+    manager = Mock()
+    manager.async_get_ble_device.return_value = object()
+    connection = _u50_connection()
+    cloud_auth = Mock()
+
+    with (
+        patch(
+            "custom_components.aqara_u200.client.establish_connection",
+            new=AsyncMock(return_value=connection),
+        ),
+        patch(
+            "custom_components.aqara_u200.client.ProtocolU200Client.from_gatt",
+            return_value=SimpleNamespace(
+                read_lock_status=AsyncMock(return_value=SimpleNamespace(locked=True)),
+                change_language=AsyncMock(),
+            ),
+        ) as from_gatt,
+    ):
+        adapter = AqaraU200BleClientAdapter(
+            Mock(), manager, cloud_auth, "matt.u50", "US", ltmk=bytes(32)
+        )
+        assert await adapter.async_read_lock_status() is True
+        assert from_gatt.call_args.kwargs["auth"] is None
+        await adapter.async_change_language("es")
+        assert from_gatt.call_args.kwargs["auth"] is cloud_auth
+
+
+async def test_u50_adapter_uses_operate_u50_fast_with_real_protocol_client() -> None:
+    """Real ProtocolU200Client + FFA0 U50 connection routes lock/unlock to operate_u50_fast."""
+    manager = Mock()
+    manager.async_get_ble_device.return_value = object()
+    connection = _u50_connection()
+
+    with (
+        patch(
+            "custom_components.aqara_u200.client.establish_connection",
+            new=AsyncMock(return_value=connection),
+        ),
+        patch(
+            "custom_components.aqara_u200.client.operate_u50_fast",
+            new=AsyncMock(return_value=False),
+        ) as fast_op,
+    ):
+        adapter = AqaraU200BleClientAdapter(
+            Mock(), manager, Mock(), "matt.u50", "US", ltmk=bytes(32)
+        )
+        observed = await adapter.async_unlock()
+
+    assert observed is False
+    fast_op.assert_awaited_once()
+    assert fast_op.call_args.kwargs["operation"] is LockOperation.UNLOCK
+    assert fast_op.call_args.kwargs["auth"] is None
+    assert isinstance(fast_op.call_args.kwargs["gatt_client"], U50GattClient)
+    connection.disconnect.assert_awaited_once()

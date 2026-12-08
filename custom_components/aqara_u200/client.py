@@ -66,6 +66,7 @@ from .u50 import (
     extract_u50_observed_locked,
     fix_u50_realtime_event,
     is_u50_services,
+    operate_u50_fast,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -472,7 +473,10 @@ class AqaraU200BleClientAdapter:
         configure_aqara_cloud_urls()
 
     def _create_protocol_client(
-        self, bleak_client: BleakClientWithServiceCache
+        self,
+        bleak_client: BleakClientWithServiceCache,
+        *,
+        require_cloud_auth: bool = False,
     ) -> tuple[ProtocolU200Client, U50GattClient | None]:
         """Wrap U50 GATT characteristics when FFA0 is present without FCB9."""
         if is_u50_services(bleak_client):
@@ -482,8 +486,9 @@ class AqaraU200BleClientAdapter:
         else:
             u50_gatt = None
             gatt_client = bleak_client
+        auth = self._auth if require_cloud_auth or self._ltmk is None else None
         protocol_client = ProtocolU200Client.from_gatt(
-            auth=self._auth,
+            auth=auth,
             gatt_client=gatt_client,
             device_id=self._device_id,
             region=self._region,
@@ -1001,7 +1006,9 @@ class AqaraU200BleClientAdapter:
                     self._bluetooth_manager.async_get_ble_device() or ble_device
                 ),
             )
-            protocol_client, _ = self._create_protocol_client(bleak_client)
+            protocol_client, _ = self._create_protocol_client(
+                bleak_client, require_cloud_auth=True
+            )
             started = True
             await protocol_client.change_language(language)
         except asyncio.CancelledError:
@@ -1136,19 +1143,34 @@ class AqaraU200BleClientAdapter:
                 "lock": LockOperation.LOCK,
                 "unlock": LockOperation.UNLOCK,
             }.get(operation, LockOperation.KEEPALIVE)
-            result = await protocol_client.operate(op, listen_after=listen_after)
-            if u50_gatt is not None:
-                observed_locked = extract_u50_observed_locked(
-                    u50_gatt.captured_control_frames,
-                    getattr(result, "session", None),
+            if (
+                u50_gatt is not None
+                and op in (LockOperation.LOCK, LockOperation.UNLOCK)
+                and isinstance(protocol_client, ProtocolU200Client)
+            ):
+                observed_locked = await operate_u50_fast(
+                    gatt_client=u50_gatt,
+                    auth=None if self._ltmk is not None else self._auth,
+                    device_id=self._device_id,
+                    region=self._region,
+                    ltmk=self._ltmk,
+                    operation=op,
+                    listen_after=listen_after,
                 )
-                if observed_locked is None:
-                    with contextlib.suppress(Exception):
-                        observed_locked = (
-                            await protocol_client.read_lock_status()
-                        ).locked
             else:
-                observed_locked = result.observed_locked
+                result = await protocol_client.operate(op, listen_after=listen_after)
+                if u50_gatt is not None:
+                    observed_locked = extract_u50_observed_locked(
+                        u50_gatt.captured_control_frames,
+                        getattr(result, "session", None),
+                    )
+                    if observed_locked is None:
+                        with contextlib.suppress(Exception):
+                            observed_locked = (
+                                await protocol_client.read_lock_status()
+                            ).locked
+                else:
+                    observed_locked = result.observed_locked
         except asyncio.CancelledError:
             raise
         except Exception as err:

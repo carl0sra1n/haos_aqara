@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from aqara_ble import LockEvent
+from aqara_ble import FlowPhase, LockEvent, LockOperation, U200ClientError
 from aqara_ble.control_codec import decrypt_control_payload
 from aqara_ble.gatt_uuids import (
     AUTH_NOTIFY_UUID,
@@ -13,12 +14,14 @@ from aqara_ble.gatt_uuids import (
     AUX_NOTIFY_UUID,
     CONTROL_NOTIFY_UUID,
 )
+from aqara_ble.lock_ops import build_lock_operation_write
 from aqara_ble.lock_state import (
     LOCK_STATUS_REPLY,
     REPORT_LOCKED,
     REPORT_STATUS,
     STATUS_UNLOCKED_BIT,
 )
+from aqara_ble.session import PostAuthContext, run_authenticated_lock_operation
 
 from .const import (
     AUTH_SERVICE_UUID,
@@ -198,3 +201,79 @@ def fix_u50_realtime_event(event: LockEvent) -> LockEvent:
             timestamp=event.timestamp,
         )
     return event
+
+
+async def operate_u50_fast(
+    *,
+    gatt_client: U50GattClient,
+    auth: Any,
+    device_id: str,
+    region: str,
+    base_url: str | None = None,
+    ltmk: bytes | None,
+    operation: LockOperation,
+    listen_after: float = 3.0,
+) -> bool | None:
+    """Lock or unlock a U50 and return as soon as the bolt state arrives.
+
+    Unlike ``U200Client.operate(..., listen_after=3.0)`` — which always sleeps
+    for the full listen window and forces a second ``FFA0`` handshake when
+    falling back to ``read_lock_status()`` — this drives the actuation inside
+    ``post_auth``, breaks immediately upon receiving ``0x15`` / ``0x1d``
+    (0xa0/0xa1), and falls back to ``070107`` inside the same session.
+    """
+    write = build_lock_operation_write(operation)
+    observed: list[bool | None] = [None]
+    ack_seen = [False]
+
+    async def _post_auth(ctx: PostAuthContext) -> None:
+        await ctx.send_control(write.payload, write_prefix=write.write_prefix)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(listen_after, 0.5)
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            plain = await ctx.read_control(timeout=remaining)
+            if plain is None:
+                break
+            if plain and plain[0] == 0x74:
+                ack_seen[0] = True
+            state = decode_u50_bolt_frame(plain)
+            if state is not None:
+                observed[0] = state
+                return
+
+        await ctx.send_control(bytes.fromhex("070107"))
+        status_deadline = loop.time() + 2.5
+        while True:
+            remaining = status_deadline - loop.time()
+            if remaining <= 0:
+                break
+            plain = await ctx.read_control(timeout=remaining)
+            if plain is None:
+                break
+            state = decode_u50_bolt_frame(plain)
+            if state is not None:
+                observed[0] = state
+                return
+
+        if not ack_seen[0]:
+            raise U200ClientError(
+                FlowPhase.OPERATION,
+                f"Aqara U50 did not acknowledge {operation.name}",
+            )
+
+    await run_authenticated_lock_operation(
+        client=gatt_client,
+        device_id=device_id,
+        auth_headers=None,
+        region=region,
+        base_url=base_url,
+        operation=operation,
+        notify_timeout=10.0,
+        auth=auth,
+        ltmk=ltmk,
+        post_auth=_post_auth,
+    )
+    return observed[0]
