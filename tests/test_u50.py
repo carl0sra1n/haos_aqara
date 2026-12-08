@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from aqara_ble import FlowPhase, LockEvent, U200ClientError
+from aqara_ble import FlowPhase, LockEvent, LockOperation, U200ClientError
 from aqara_ble.control_codec import encrypt_control_payload
 from aqara_ble.gatt_uuids import (
     AUTH_NOTIFY_UUID,
@@ -16,6 +16,7 @@ from aqara_ble.kdf import REGION_BASE_URLS
 from homeassistant.const import CONF_PASSWORD
 
 from custom_components.aqara_u200.client import (
+    AqaraU200BleClientAdapter,
     async_resolve_device_id,
     build_cloud_auth,
 )
@@ -166,6 +167,142 @@ def test_fix_u50_realtime_event() -> None:
     ev_batt = fix_u50_realtime_event(LockEvent("4f005d5df54f", "unknown"))
     assert ev_batt.kind == "battery"
     assert ev_batt.battery_percent == 93
+
+
+async def test_u50_adapter_unlock_decodes_real_state_instead_of_false_locked() -> None:
+    """U50 unlock must return False from 0x15/0x1d even if aqara-ble returns observed_locked=True."""
+    manager = Mock()
+    manager.async_get_ble_device.return_value = object()
+    connection = _u50_connection()
+    session = SimpleNamespace(
+        session_key_hex=SESSION_KEY_HEX,
+        nonce_hex=SESSION_NONCE_HEX,
+    )
+    unlocked_frame = b"\x01" + encrypt_control_payload(
+        SESSION_KEY_HEX, SESSION_NONCE_HEX, plaintext=bytes.fromhex("15060047186b9dfc")
+    )
+
+    def _from_gatt(*, gatt_client, **kwargs):
+        del kwargs
+        assert isinstance(gatt_client, U50GattClient)
+
+        async def _operate(op, listen_after=3.0):
+            del listen_after
+            assert op is LockOperation.UNLOCK
+            gatt_client.captured_control_frames.append(unlocked_frame)
+            return SimpleNamespace(observed_locked=True, session=session)
+
+        return SimpleNamespace(operate=AsyncMock(side_effect=_operate))
+
+    with (
+        patch(
+            "custom_components.aqara_u200.client.establish_connection",
+            new=AsyncMock(return_value=connection),
+        ),
+        patch(
+            "custom_components.aqara_u200.client.ProtocolU200Client.from_gatt",
+            side_effect=_from_gatt,
+        ),
+    ):
+        adapter = AqaraU200BleClientAdapter(
+            Mock(), manager, None, "matt.u50", "US", ltmk=bytes(32)
+        )
+        observed = await adapter.async_unlock()
+
+    assert observed is False
+    connection.disconnect.assert_awaited_once()
+
+
+async def test_u50_adapter_falls_back_to_read_lock_status_when_no_push() -> None:
+    """When U50 pushes no ff62 status frame after operate, read 0x07 before disconnecting."""
+    manager = Mock()
+    manager.async_get_ble_device.return_value = object()
+    connection = _u50_connection()
+    protocol_client = SimpleNamespace(
+        operate=AsyncMock(return_value=SimpleNamespace(observed_locked=None, session=None)),
+        read_lock_status=AsyncMock(return_value=SimpleNamespace(locked=True)),
+    )
+
+    with (
+        patch(
+            "custom_components.aqara_u200.client.establish_connection",
+            new=AsyncMock(return_value=connection),
+        ),
+        patch(
+            "custom_components.aqara_u200.client.ProtocolU200Client.from_gatt",
+            return_value=protocol_client,
+        ),
+    ):
+        adapter = AqaraU200BleClientAdapter(
+            Mock(), manager, None, "matt.u50", "US", ltmk=bytes(32)
+        )
+        observed = await adapter.async_lock()
+
+    assert observed is True
+    protocol_client.read_lock_status.assert_awaited_once()
+
+
+async def test_u50_adapter_reads_battery_via_4f014f() -> None:
+    """On U50 connections, battery reads use 4f014f with fallback to 0xde."""
+    manager = Mock()
+    manager.async_get_ble_device.return_value = object()
+    connection = _u50_connection()
+    protocol_client = SimpleNamespace(
+        read_burst=AsyncMock(return_value=[("4f014f", "4f005d5df54f")]),
+        battery=AsyncMock(),
+    )
+
+    with (
+        patch(
+            "custom_components.aqara_u200.client.establish_connection",
+            new=AsyncMock(return_value=connection),
+        ),
+        patch(
+            "custom_components.aqara_u200.client.ProtocolU200Client.from_gatt",
+            return_value=protocol_client,
+        ),
+    ):
+        adapter = AqaraU200BleClientAdapter(
+            Mock(), manager, None, "matt.u50", "US", ltmk=bytes(32)
+        )
+        pct = await adapter.async_read_battery()
+
+    assert pct == 93
+    protocol_client.read_burst.assert_awaited_once_with(["4f014f"])
+    protocol_client.battery.assert_not_awaited()
+
+
+async def test_u50_listen_realtime_normalizes_events() -> None:
+    """Real-time listener converts U50 0x15/0x1d events before handing to HA."""
+    manager = Mock()
+    manager.async_get_ble_device.return_value = object()
+    connection = _u50_connection()
+    received: list[LockEvent] = []
+
+    async def _listen(_seconds, *, on_event, low_power):
+        assert low_power is True
+        on_event(LockEvent("15060047186b9dfc", "status", locked=None, timestamp=100))
+
+    protocol_client = SimpleNamespace(listen=AsyncMock(side_effect=_listen))
+
+    with (
+        patch(
+            "custom_components.aqara_u200.client.establish_connection",
+            new=AsyncMock(return_value=connection),
+        ),
+        patch(
+            "custom_components.aqara_u200.client.ProtocolU200Client.from_gatt",
+            return_value=protocol_client,
+        ),
+    ):
+        adapter = AqaraU200BleClientAdapter(
+            Mock(), manager, None, "matt.u50", "US", ltmk=bytes(32)
+        )
+        await adapter.async_listen_realtime(received.append, 5.0)
+
+    assert len(received) == 1
+    assert received[0].locked is False
+    assert received[0].kind == "unlocked"
 
 
 def test_us_region_endpoint_override() -> None:

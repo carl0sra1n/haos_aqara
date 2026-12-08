@@ -1,6 +1,7 @@
 """Protocol-independent client boundary and real Aqara U200 adapter."""
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -59,6 +60,13 @@ from .exceptions import (
     AqaraU200BluetoothUnavailableError,
     AqaraU200OperationError,
 )
+from .u50 import (
+    U50GattClient,
+    decode_u50_battery_frame,
+    extract_u50_observed_locked,
+    fix_u50_realtime_event,
+    is_u50_services,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _CONNECTION_NAME = "Aqara U200"
@@ -103,7 +111,15 @@ class LockSettings:
     alert_delay: int | None = None
 
 
-async def _read_battery_pct(client: ProtocolU200Client) -> int | None:
+async def _read_battery_pct(
+    client: ProtocolU200Client, *, is_u50: bool = False
+) -> int | None:
+    if is_u50:
+        results = await client.read_burst(["4f014f"])
+        if results and results[0][1]:
+            pct = decode_u50_battery_frame(bytes.fromhex(results[0][1]))
+            if pct is not None:
+                return pct
     return (await client.battery()).battery_percent
 
 
@@ -450,7 +466,28 @@ class AqaraU200BleClientAdapter:
         self._device_id = device_id
         self._region = region
         self._ltmk: bytes | None = ltmk
+        self._detected_u50 = False
         configure_aqara_cloud_urls()
+
+    def _create_protocol_client(
+        self, bleak_client: BleakClientWithServiceCache
+    ) -> tuple[ProtocolU200Client, U50GattClient | None]:
+        """Wrap U50 GATT characteristics when FFA0 is present without FCB9."""
+        if is_u50_services(bleak_client):
+            self._detected_u50 = True
+            u50_gatt = U50GattClient(bleak_client)
+            gatt_client: Any = u50_gatt
+        else:
+            u50_gatt = None
+            gatt_client = bleak_client
+        protocol_client = ProtocolU200Client.from_gatt(
+            auth=self._auth,
+            gatt_client=gatt_client,
+            device_id=self._device_id,
+            region=self._region,
+            ltmk=self._ltmk,
+        )
+        return protocol_client, u50_gatt
 
     @property
     def control_enabled(self) -> bool:
@@ -581,14 +618,13 @@ class AqaraU200BleClientAdapter:
                     self._bluetooth_manager.async_get_ble_device() or ble_device
                 ),
             )
-            protocol_client = ProtocolU200Client.from_gatt(
-                auth=self._auth,
-                gatt_client=bleak_client,
-                device_id=self._device_id,
-                region=self._region,
-                ltmk=self._ltmk,
+            protocol_client, u50_gatt = self._create_protocol_client(bleak_client)
+            event_callback = (
+                (lambda event: on_event(fix_u50_realtime_event(event)))
+                if u50_gatt is not None
+                else on_event
             )
-            await protocol_client.listen(seconds, on_event=on_event, low_power=True)
+            await protocol_client.listen(seconds, on_event=event_callback, low_power=True)
         except asyncio.CancelledError:
             raise
         except Exception as err:
@@ -615,7 +651,13 @@ class AqaraU200BleClientAdapter:
         so the coordinator can trigger reauth; other failures raise
         ``AqaraU200*Error`` so the caller can log and keep the last value.
         """
-        return await self._async_read_retry(_read_battery_pct)
+        return await self._async_read_retry(
+            lambda c: _read_battery_pct(
+                c,
+                is_u50=self._detected_u50
+                or isinstance(getattr(c, "_gatt", None), U50GattClient),
+            )
+        )
 
     async def async_read_lock_status(self) -> bool | None:
         """Read the real bolt position on demand over BLE (LOCK_STATUS, 0x07).
@@ -673,13 +715,7 @@ class AqaraU200BleClientAdapter:
                     self._bluetooth_manager.async_get_ble_device() or ble_device
                 ),
             )
-            protocol_client = ProtocolU200Client.from_gatt(
-                auth=self._auth,
-                gatt_client=bleak_client,
-                device_id=self._device_id,
-                region=self._region,
-                ltmk=self._ltmk,
-            )
+            protocol_client, _ = self._create_protocol_client(bleak_client)
             return await reader(protocol_client)
         except asyncio.CancelledError:
             raise
@@ -958,13 +994,7 @@ class AqaraU200BleClientAdapter:
                     self._bluetooth_manager.async_get_ble_device() or ble_device
                 ),
             )
-            protocol_client = ProtocolU200Client.from_gatt(
-                auth=self._auth,
-                gatt_client=bleak_client,
-                device_id=self._device_id,
-                region=self._region,
-                ltmk=self._ltmk,
-            )
+            protocol_client, _ = self._create_protocol_client(bleak_client)
             started = True
             await protocol_client.change_language(language)
         except asyncio.CancelledError:
@@ -1031,13 +1061,7 @@ class AqaraU200BleClientAdapter:
                     self._bluetooth_manager.async_get_ble_device() or ble_device
                 ),
             )
-            protocol_client = ProtocolU200Client.from_gatt(
-                auth=self._auth,
-                gatt_client=bleak_client,
-                device_id=self._device_id,
-                region=self._region,
-                ltmk=self._ltmk,
-            )
+            protocol_client, _ = self._create_protocol_client(bleak_client)
             started = True
             return await protocol_client.enrol_credential(
                 user_group_id, kind, on_report=on_report, timeout=timeout
@@ -1099,20 +1123,25 @@ class AqaraU200BleClientAdapter:
                     self._bluetooth_manager.async_get_ble_device() or ble_device
                 ),
             )
-            protocol_client = ProtocolU200Client.from_gatt(
-                auth=self._auth,
-                gatt_client=bleak_client,
-                device_id=self._device_id,
-                region=self._region,
-                ltmk=self._ltmk,
-            )
+            protocol_client, u50_gatt = self._create_protocol_client(bleak_client)
             operation_started = True
             op = {
                 "lock": LockOperation.LOCK,
                 "unlock": LockOperation.UNLOCK,
             }.get(operation, LockOperation.KEEPALIVE)
             result = await protocol_client.operate(op, listen_after=listen_after)
-            observed_locked = result.observed_locked
+            if u50_gatt is not None:
+                observed_locked = extract_u50_observed_locked(
+                    u50_gatt.captured_control_frames,
+                    getattr(result, "session", None),
+                )
+                if observed_locked is None:
+                    with contextlib.suppress(Exception):
+                        observed_locked = (
+                            await protocol_client.read_lock_status()
+                        ).locked
+            else:
+                observed_locked = result.observed_locked
         except asyncio.CancelledError:
             raise
         except Exception as err:
