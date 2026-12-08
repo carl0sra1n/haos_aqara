@@ -33,6 +33,7 @@ from aqara_ble import (
 from aqara_ble import (
     U200Client as ProtocolU200Client,
 )
+from aqara_ble.kdf import REGION_BASE_URLS
 from bleak.exc import BleakError
 from bleak_retry_connector import (
     BleakClientWithServiceCache,
@@ -51,6 +52,7 @@ from .const import (
     CONF_REGION,
     DEFAULT_DISTRICT,
     DEFAULT_REGION,
+    US_APP_SERVER,
 )
 from .exceptions import (
     AqaraU200AuthenticationError,
@@ -321,6 +323,31 @@ class AqaraU200Client(Protocol):
         ...
 
 
+def configure_aqara_cloud_urls() -> None:
+    """Replace aqara-ble's non-working US endpoint placeholder with aiot-rpc-usa."""
+    if REGION_BASE_URLS.get("US", "").startswith("https://rpc-us.aqara.com"):
+        REGION_BASE_URLS["US"] = US_APP_SERVER
+
+
+configure_aqara_cloud_urls()
+
+
+def _resolve_device_id_sync(auth: CloudAuthManager, mac: str | None) -> str:
+    try:
+        return auth.resolve_device_id(mac=mac)
+    except U200ClientError:
+        devices = auth.list_devices()
+        lock_ids = [
+            str(d["deviceId"])
+            for d in devices
+            if d.get("deviceId")
+            and "lock" in str(d.get("model") or "").lower()
+        ]
+        if len(lock_ids) == 1:
+            return lock_ids[0]
+        raise
+
+
 def build_cloud_auth(config: Mapping[str, Any]) -> CloudAuthManager:
     """Build library-owned cloud auth from Home Assistant config-entry data.
 
@@ -328,6 +355,7 @@ def build_cloud_auth(config: Mapping[str, Any]) -> CloudAuthManager:
     country/district. New entries persist the district explicitly; old entries
     keep the historical ES fallback for backward compatibility.
     """
+    configure_aqara_cloud_urls()
     return CloudAuthManager(
         account=config[CONF_ACCOUNT],
         password=config[CONF_PASSWORD],
@@ -378,7 +406,7 @@ async def async_resolve_device_id(
     account's devices and, when there is more than one, matches ``mac``.
     """
     auth = build_cloud_auth(config)
-    return await hass.async_add_executor_job(partial(auth.resolve_device_id, mac=mac))
+    return await hass.async_add_executor_job(_resolve_device_id_sync, auth, mac)
 
 
 async def async_fetch_ltmk(
@@ -422,6 +450,7 @@ class AqaraU200BleClientAdapter:
         self._device_id = device_id
         self._region = region
         self._ltmk: bytes | None = ltmk
+        configure_aqara_cloud_urls()
 
     @property
     def control_enabled(self) -> bool:

@@ -121,6 +121,7 @@ LANGUAGE_OPTIONS = ("es", "en", "fr", "de", "it", "pt")
 
 DEFAULT_REGION = "EU"
 SUPPORTED_REGIONS = ("EU", "US", "CN")
+US_APP_SERVER = "https://aiot-rpc-usa.aqara.com/app/v1.0/lumi"
 
 AUTH_SERVICE_UUID = "0000fcb9-0000-1000-8000-00805f9b34fb"
 
